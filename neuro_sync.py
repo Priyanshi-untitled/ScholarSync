@@ -1,24 +1,15 @@
-#!/usr/bin/env python3
-"""
-NeuroSync - Smart Topic-Based Learning Curator
-Refactored to use ONLY ONE FUNCTION (no nested functions)
-"""
-
 import os
 import re
 from urllib.parse import quote, urljoin
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, render_template_string, request
-
-# ===================== Configuration =====================
 HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 }
-GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', "AIzaSyA2P-t0D40ZIfFUHZehe_A2iSVVnZ81xN0")
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', "AIzaSyC3_wvgtzA06HSI9Jb_hReF0rz_qQozpUA")
 TIMEOUT_SHORT = 10
-TIMEOUT_LONG = 15
-
+TIMEOUT_LONG = 30
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -31,9 +22,7 @@ HTML_TEMPLATE = """
     body {
       font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
       background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      min-height: 100vh; padding: 20px;
-    }
-    
+      min-height: 100vh; padding: 20px;}
     .container { max-width: 1000px; margin: 0 auto; }
     .header { text-align: center; color: white; margin-bottom: 30px; }
     .header h1 { font-size: 2.6em; margin-bottom: 8px; text-shadow: 2px 2px 4px rgba(0,0,0,0.3); }
@@ -67,76 +56,134 @@ HTML_TEMPLATE = """
     a:hover { text-decoration: underline; }
     ul { padding-left: 18px; }
     .section { margin-top: 10px; }
+    .diff-badge { display: inline-block; padding: 4px 10px; border-radius: 12px; font-size: 0.85em; font-weight: 600; margin-left: 8px; }
+    .diff-easy { background: linear-gradient(135deg,#48bb78,#38a169); color: white; }
+    .diff-medium { background: linear-gradient(135deg,#ed8936,#dd6b20); color: white; }
+    .diff-hard { background: linear-gradient(135deg,#f56565,#e53e3e); color: white; }
+    .quiz-q { margin: 16px 0; padding: 12px; background: rgba(102,126,234,0.08); border-radius: 10px; }
+    .quiz-q h4 { color: #2d3748; margin-bottom: 10px; font-size: 0.95em; }
+    .quiz-opt { display: block; padding: 10px 14px; margin: 6px 0; background: white; border: 2px solid #e2e8f0; border-radius: 8px; cursor: pointer; transition: all 0.2s; }
+    .quiz-opt:hover { border-color: #667eea; background: #f7fafc; }
+    .quiz-opt.correct { background: #c6f6d5; border-color: #48bb78; }
+    .quiz-opt.wrong { background: #fed7d7; border-color: #f56565; }
+    .quiz-score { text-align: center; padding: 16px; background: linear-gradient(135deg,rgba(102,126,234,0.15),rgba(118,75,162,0.1)); border-radius: 12px; margin-top: 12px; font-weight: 600; color: #3730a3; }
+    .history-sidebar { position: fixed; right: 20px; top: 80px; width: 240px; background: white; padding: 16px; border-radius: 16px; box-shadow: 0 10px 24px rgba(76,81,191,0.2); max-height: 400px; overflow-y: auto; }
+    .history-item { padding: 8px 12px; margin: 6px 0; background: #f7fafc; border-radius: 8px; cursor: pointer; font-size: 0.9em; transition: all 0.2s; }
+    .history-item:hover { background: #edf2f7; transform: translateX(-4px); }
+    .points-badge { position: fixed; top: 20px; right: 20px; background: linear-gradient(135deg,#ffd700,#ffed4e); color: #1a202c; padding: 12px 20px; border-radius: 999px; font-weight: 700; font-size: 1.1em; box-shadow: 0 4px 12px rgba(255,215,0,0.4); z-index: 100; }
+    .points-badge::before { content: '🏆 '; }
+    .achievement { display: inline-block; padding: 6px 12px; margin: 4px; background: linear-gradient(135deg,#667eea,#764ba2); color: white; border-radius: 20px; font-size: 0.85em; font-weight: 600; }
   </style>
 </head>
 <body>
+  <div class="points-badge" id="pointsBadge">0 pts</div>
+  <div class="history-sidebar" id="historySidebar" style="display:none;">
+    <h4 style="margin-top:0; color:#2d3748;">📚 Recent Searches</h4>
+    <div id="historyList"></div>
+  </div>
   <div class="container">
     <div class="header">
       <h1>🎓 NeuroSync</h1>
       <p>Curate top resources from YouTube, GeeksforGeeks, GitHub, and LeetCode — plus an AI summary.</p>
     </div>
-
     <div class="search-box">
       <div class="row">
         <input id="topicInput" type="text" placeholder="Enter a topic (e.g., Binary Search, Machine Learning)" required />
         <button id="searchBtn">🔍 Curate</button>
       </div>
     </div>
-
     <div id="loading" class="loading">⏳ Curating best resources for you...</div>
     <div id="error" class="error"></div>
-
     <div id="results" style="display:none;">
       <div class="card section" id="aiCard" style="display:none; margin-bottom: 20px;">
-        <h3>🧠 AI Summary</h3>
+        <h3>🧠 AI Summary<span id="diffBadge"></span></h3>
         <div id="aiSummary" class="meta"></div>
-        <div id="aiPrereqWrap" class="meta" style="margin-top:8px;"></div>
-      </div>
+        <div id="aiPrereqWrap" class="meta" style="margin-top:8px;"></div> </div>
       <div class="grid">
         <div class="card" id="ytCard" style="display:none;">
           <h3>🎥 YouTube</h3>
           <div class="title" id="ytTitle"></div>
           <div class="meta" id="ytViews"></div>
-          <a id="ytLink" target="_blank"></a>
-        </div>
+          <a id="ytLink" target="_blank"></a></div>
         <div class="card" id="gfgCard" style="display:none;">
           <h3>📄 GeeksforGeeks</h3>
           <div class="title" id="gfgTitle"></div>
-          <a id="gfgLink" target="_blank"></a>
-        </div>
+          <a id="gfgLink" target="_blank"></a></div>
         <div class="card" id="ghCard" style="display:none;">
           <h3>💻 GitHub</h3>
           <div class="title" id="ghTitle"></div>
           <div class="meta" id="ghStars"></div>
-          <a id="ghLink" target="_blank"></a>
-        </div>
+          <a id="ghLink" target="_blank"></a></div>
         <div class="card" id="lcCard" style="display:none;">
           <h3>🧩 LeetCode</h3>
-          <ul id="lcList"></ul>
-        </div>
+          <ul id="lcList"></ul></div>
         <div class="card" id="roadmapCard" style="display:none; grid-column: 1 / -1;">
           <h3>🚀 Learning Roadmap</h3>
-          <div id="roadmapContent"></div>
+          <div id="roadmapContent"></div> </div>
+        <div class="card" id="quizCard" style="display:none; grid-column: 1 / -1;">
+          <h3>🎯 Quick Knowledge Check</h3>
+          <div id="quizContent"></div>
         </div>
       </div>
     </div>
   </div>
-
   <script>
     const topicEl = document.getElementById('topicInput');
     const btn = document.getElementById('searchBtn');
     const loading = document.getElementById('loading');
     const errEl = document.getElementById('error');
     const results = document.getElementById('results');
-
+    let userPoints = parseInt(localStorage.getItem('neuroPoints') || '0');
+    document.getElementById('pointsBadge').textContent = userPoints + ' pts';
+    function saveToHistory(topic) {
+      let history = JSON.parse(localStorage.getItem('searchHistory') || '[]');
+      history = history.filter(t => t !== topic);
+      history.unshift(topic);
+      history = history.slice(0, 8);
+      localStorage.setItem('searchHistory', JSON.stringify(history));
+      updateHistorySidebar();}
+    function updateHistorySidebar() {
+      const history = JSON.parse(localStorage.getItem('searchHistory') || '[]');
+      const historyList = document.getElementById('historyList');
+      const sidebar = document.getElementById('historySidebar');
+      if (history.length > 0) {
+        sidebar.style.display = 'block';
+        historyList.innerHTML = history.map(t => 
+          `<div class="history-item" onclick="searchFromHistory('${t.replace(/'/g, "\\'")}')">🔍 ${t}</div>`
+        ).join('');
+      } else {
+        sidebar.style.display = 'none';}
+    }
+    function searchFromHistory(topic) {
+      topicEl.value = topic;
+      curate();
+    }
+    function addPoints(points, reason) {
+      userPoints += points;
+      localStorage.setItem('neuroPoints', userPoints);
+      document.getElementById('pointsBadge').textContent = userPoints + ' pts';
+      showAchievement(reason);
+    }
+    function showAchievement(text) {
+      const badge = document.createElement('div');
+      badge.className = 'achievement';
+      badge.textContent = text;
+      badge.style.position = 'fixed';
+      badge.style.top = '80px';
+      badge.style.right = '20px';
+      badge.style.zIndex = '1000';
+      document.body.appendChild(badge);
+      setTimeout(() => badge.remove(), 3000);
+    }
+    updateHistorySidebar();
     function fmt(n) { try { return new Intl.NumberFormat().format(n); } catch { return n; } }
-
     async function curate() {
       const topic = topicEl.value.trim();
-      if (!topic) return;
+      if (!topic) { alert('Enter a topic!'); return; }
+      saveToHistory(topic);
+      loading.style.display = 'block';
       errEl.style.display = 'none';
       results.style.display = 'none';
-      loading.style.display = 'block';
       try {
         const res = await fetch('/api/curate', {
           method: 'POST',
@@ -153,9 +200,7 @@ HTML_TEMPLATE = """
         loading.style.display = 'none';
       }
     }
-
     function setCard(id, visible) { document.getElementById(id).style.display = visible ? 'block' : 'none'; }
-
     function render(data) {
       results.style.display = 'block';
       const ai = data.ai_summary || {};
@@ -164,6 +209,10 @@ HTML_TEMPLATE = """
         document.getElementById('aiSummary').textContent = ai.summary || '';
         const pre = ai.prerequisites || [];
         document.getElementById('aiPrereqWrap').innerHTML = pre.length ? ('Prerequisites: ' + pre.map(x => `<code>${x}</code>`).join(', ')) : '';
+        const diff = ai.difficulty || '';
+        const diffMap = {beginner:'easy',intermediate:'medium',advanced:'hard',easy:'easy',medium:'medium',hard:'hard'};
+        const diffClass = diffMap[diff.toLowerCase()] || '';
+        document.getElementById('diffBadge').innerHTML = diffClass ? `<span class="diff-badge diff-${diffClass}">${diff.charAt(0).toUpperCase()+diff.slice(1)}</span>` : '';
       } else { setCard('aiCard', false); }
       const roadmap = ai.roadmap;
       if (roadmap) {
@@ -207,6 +256,47 @@ HTML_TEMPLATE = """
           li.appendChild(a); ul.appendChild(li);
         });
       } else { setCard('lcCard', false); }
+      const quiz = ai.quiz || [];
+      if (Array.isArray(quiz) && quiz.length) {
+        setCard('quizCard', true);
+        let html = '';
+        quiz.forEach((q, i) => {
+          html += `<div class="quiz-q" data-idx="${i}"><h4>${i+1}. ${q.question}</h4>`;
+          q.options.forEach((opt, j) => {
+            html += `<div class="quiz-opt" data-qidx="${i}" data-oidx="${j}" data-correct="${j === q.correct}">${opt}</div>`;
+          });
+          html += `</div>`;
+        });
+        html += `<div class="quiz-score" id="quizScore" style="display:none;"></div>`;
+        document.getElementById('quizContent').innerHTML = html;
+        document.querySelectorAll('.quiz-opt').forEach(opt => {
+          opt.addEventListener('click', function() {
+            if (this.classList.contains('correct') || this.classList.contains('wrong')) return;
+            const qIdx = this.dataset.qidx;
+            const isCorrect = this.dataset.correct === 'true';
+            document.querySelectorAll(`[data-qidx="${qIdx}"]`).forEach(o => {
+              o.style.pointerEvents = 'none';
+              if (o.dataset.correct === 'true') o.classList.add('correct');
+              else if (o === this) o.classList.add('wrong');
+            });
+            setTimeout(() => {
+              const total = quiz.length;
+              const correct = document.querySelectorAll('.quiz-opt.correct').length;
+              const answered = document.querySelectorAll('.quiz-q').length;
+              const allAnswered = document.querySelectorAll('.quiz-opt.correct, .quiz-opt.wrong').length >= answered;
+              if (allAnswered) {
+                const percentage = Math.round(correct/total*100);
+                document.getElementById('quizScore').style.display = 'block';
+                document.getElementById('quizScore').textContent = `Score: ${correct}/${total} - ${percentage}%`;
+                const earnedPoints = correct * 10;
+                addPoints(earnedPoints, `+${earnedPoints} pts for ${correct}/${total} correct!`);
+                if (percentage === 100) addPoints(20, '🎉 Perfect Score Bonus +20 pts!');
+                else if (percentage >= 75) addPoints(10, '⭐ Great Job Bonus +10 pts!');
+              }
+            }, 500);
+          });
+        });
+      } else { setCard('quizCard', false); }
     }
 
     btn.addEventListener('click', (e) => { e.preventDefault(); curate(); });
@@ -215,65 +305,22 @@ HTML_TEMPLATE = """
 </body>
 </html>
 """
-
-# ===================== SINGLE FUNCTION =====================
-
-def Neurosync_main(mode='run', topic=None):
-    """
-    NeuroSync - Single function that handles everything
-    
-    mode: 'run' (start server), 'curate' (process topic), 'render' (serve HTML)
-    topic: The topic to curate resources for (used when mode='curate')
-    """
-    
-    # ===== FALLBACK DATA =====
+def Neurosync_main(mode='run', topic=None): 
     fallback_leetcode = {
         'binary search': [
             {'id': '704', 'title': 'Binary Search', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/binary-search/'},
             {'id': '35', 'title': 'Search Insert Position', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/search-insert-position/'},
             {'id': '33', 'title': 'Search in Rotated Sorted Array', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/search-in-rotated-sorted-array/'}
-        ],
-        'dynamic programming': [
-            {'id': '70', 'title': 'Climbing Stairs', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/climbing-stairs/'},
-            {'id': '198', 'title': 'House Robber', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/house-robber/'},
-            {'id': '300', 'title': 'Longest Increasing Subsequence', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/longest-increasing-subsequence/'}
-        ],
-        'array': [
-            {'id': '1', 'title': 'Two Sum', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/two-sum/'},
-            {'id': '26', 'title': 'Remove Duplicates from Sorted Array', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/remove-duplicates-from-sorted-array/'},
-            {'id': '53', 'title': 'Maximum Subarray', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/maximum-subarray/'}
-        ],
-        'tree': [
-            {'id': '94', 'title': 'Binary Tree Inorder Traversal', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/binary-tree-inorder-traversal/'},
-            {'id': '102', 'title': 'Binary Tree Level Order Traversal', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/binary-tree-level-order-traversal/'},
-            {'id': '104', 'title': 'Maximum Depth of Binary Tree', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/maximum-depth-of-binary-tree/'}
-        ],
-        'graph': [
-            {'id': '200', 'title': 'Number of Islands', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/number-of-islands/'},
-            {'id': '133', 'title': 'Clone Graph', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/clone-graph/'},
-            {'id': '207', 'title': 'Course Schedule', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/course-schedule/'}
-        ],
-        'linked list': [
-            {'id': '206', 'title': 'Reverse Linked List', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/reverse-linked-list/'},
-            {'id': '21', 'title': 'Merge Two Sorted Lists', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/merge-two-sorted-lists/'},
-            {'id': '141', 'title': 'Linked List Cycle', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/linked-list-cycle/'}
-        ],
-    }
-    
+        ], }
     default_leetcode = [
         {'id': '1', 'title': 'Two Sum', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/two-sum/'},
         {'id': '15', 'title': 'Three Sum', 'difficulty': 'Medium', 'url': 'https://leetcode.com/problems/3sum/'},
-        {'id': '20', 'title': 'Valid Parentheses', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/valid-parentheses/'}
-    ]
-    
-    # ===== MODE: RENDER HTML =====
+        {'id': '20', 'title': 'Valid Parentheses', 'difficulty': 'Easy', 'url': 'https://leetcode.com/problems/valid-parentheses/'}]  
     if mode == 'render':
         return render_template_string(HTML_TEMPLATE)
-    
     # ===== MODE: CURATE RESOURCES =====
     if mode == 'curate' and topic:
         result = {'topic': topic, 'youtube': None, 'gfg': None, 'github': None, 'leetcode': None, 'ai_summary': None}
-        
         # ===== SCRAPE YOUTUBE =====
         try:
             yt_url = f"https://www.youtube.com/results?search_query={quote(topic+" programming tutorial")}"
@@ -300,7 +347,6 @@ def Neurosync_main(mode='run', topic=None):
                         result['youtube'] = max(videos, key=lambda x: x['score'])
         except Exception as e:
             print(f"⚠️  YouTube error: {e}")
-        
         # ===== SCRAPE GEEKSFORGEEKS =====
         try:
             gfg_direct = f"https://www.geeksforgeeks.org/{quote(topic.replace(' ', '-').lower())}/"
@@ -333,8 +379,7 @@ def Neurosync_main(mode='run', topic=None):
                     if articles:
                         result['gfg'] = max(articles, key=lambda x: x['score'])
         except Exception as e:
-            print(f"⚠️  GeeksforGeeks error: {e}")
-        
+            print(f"⚠️  GeeksforGeeks error: {e}")     
         # ===== SCRAPE GITHUB =====
         try:
             gh_url = f"https://github.com/search?q={quote(topic)}&type=repositories"
@@ -369,8 +414,7 @@ def Neurosync_main(mode='run', topic=None):
                 if repos:
                     result['github'] = max(repos, key=lambda x: x['score'])
         except Exception as e:
-            print(f"⚠️  GitHub error: {e}")
-        
+            print(f"⚠️  GitHub error: {e}")   
         # ===== SCRAPE LEETCODE =====
         try:
             graphql_url = "https://leetcode.com/graphql"
@@ -428,12 +472,12 @@ def Neurosync_main(mode='run', topic=None):
                     break
             if not result['leetcode']:
                 result['leetcode'] = default_leetcode
-        
         # ===== GET AI SUMMARY =====
         try:
             if not GEMINI_API_KEY:
                 result['ai_summary'] = {
                     'summary': f"{topic} is an important concept in computer science and programming.",
+                    'difficulty': 'intermediate',
                     'prerequisites': ['Basic programming knowledge', 'Problem-solving skills']
                 }
             else:
@@ -443,14 +487,18 @@ def Neurosync_main(mode='run', topic=None):
                     "Return JSON (no markdown):\n"
                     "{\n"
                     f"  \"summary\": \"2-3 sentence overview of {topic}\",\n"
+                    "  \"difficulty\": \"beginner|intermediate|advanced\",\n"
                     "  \"prerequisites\": [\"prerequisite 1\", \"prerequisite 2\"],\n"
                     "  \"roadmap\": {\n"
                     "    \"beginner\": [\"step 1\", \"step 2\"],\n"
                     "    \"intermediate\": [\"step 1\", \"step 2\"],\n"
                     "    \"advanced\": [\"step 1\", \"step 2\"]\n"
-                    "  }\n"
+                    "  },\n"
+                    "  \"quiz\": [\n"
+                    "    {\"question\": \"question text\", \"options\": [\"opt1\", \"opt2\", \"opt3\", \"opt4\"], \"correct\": 0}\n"
+                    "  ]\n"
                     "}\n"
-                    "Keep it concise and actionable."
+                    "Create 3-4 quiz questions. Assess difficulty for beginners. Keep concise."
                 )
                 ai_payload = {"contents": [{"parts": [{"text": prompt}]}]}
                 ai_resp = requests.post(api_url, json=ai_payload, timeout=TIMEOUT_LONG)
@@ -469,18 +517,17 @@ def Neurosync_main(mode='run', topic=None):
                 else:
                     result['ai_summary'] = {
                         'summary': f"{topic} is a fundamental concept in computer science that helps solve various programming problems efficiently.",
+                        'difficulty': 'intermediate',
                         'prerequisites': ['Basic programming knowledge', 'Understanding of data structures', 'Problem-solving skills']
                     }
         except Exception as e:
             print(f"⚠️  Gemini AI error: {e}")
             result['ai_summary'] = {
                 'summary': f"{topic} is a fundamental concept in computer science that helps solve various programming problems efficiently.",
+                'difficulty': 'intermediate',
                 'prerequisites': ['Basic programming knowledge', 'Understanding of data structures', 'Problem-solving skills']
             }
-        
         return result
-    
 # # ===================== Main Entry Point =====================
-
 if __name__ == '__main__':
     Neurosync_main('run')
